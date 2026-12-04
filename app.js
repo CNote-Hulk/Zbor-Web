@@ -9,6 +9,7 @@ import {
   KINDS,
   REASONS,
 } from './config.js';
+import { svgIcon, catIconSvg } from './icons.js';
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY, {
   auth: {
@@ -18,6 +19,13 @@ const supabase = createClient(SUPABASE_URL, SUPABASE_KEY, {
   },
 });
 
+const SORTS = [
+  { id: 'name', label: 'Nume' },
+  { id: 'recent', label: 'Recente' },
+  { id: 'quantity', label: 'Cantitate' },
+  { id: 'code', label: 'Cod' },
+];
+
 // ── State ─────────────────────────────────────────────────────────────────────
 
 const state = {
@@ -26,6 +34,7 @@ const state = {
   authBusy: false,
   authError: '',
   authMessage: '',
+  showPassword: false,
 
   theme: localStorage.getItem('zbor-web-theme') === 'dark' ? 'dark' : 'light',
   route: 'home', // 'home' | 'inventory' | 'loans' | 'activity' | 'catalog'
@@ -50,6 +59,8 @@ const state = {
   modal: null, // { type, ... }
   modalBusy: false,
   modalError: '',
+  showPastLoans: false,
+  zoomPhotoUrl: '',
   deepLinkHandled: false,
 };
 
@@ -81,10 +92,15 @@ function fmtQty(n) {
   return Number.isInteger(num) ? String(num) : num.toFixed(2).replace(/\.?0+$/, '');
 }
 
+function fmtQtyUnit(n, unit) {
+  const u = (unit || '').trim();
+  return `${fmtQty(n)}${!u || u === 'buc' ? '' : ` ${u}`}`;
+}
+
 function fmtMoney(n) {
   const num = Number(n ?? 0);
   if (!num) return '0 lei';
-  return `${new Intl.NumberFormat('ro-RO', { maximumFractionDigits: 2 }).format(num)} lei`;
+  return `${new Intl.NumberFormat('ro-RO', { maximumFractionDigits: 0 }).format(num)} lei`;
 }
 
 function fmtDate(iso) {
@@ -97,11 +113,17 @@ function fmtDateTime(iso) {
   return new Date(iso).toLocaleString('ro-RO', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 }
 
+function fmtTime(iso) {
+  if (!iso) return '';
+  return new Date(iso).toLocaleTimeString('ro-RO', { hour: '2-digit', minute: '2-digit' });
+}
+
 function monthDay(iso) {
   if (!iso) return { month: '—', day: '—' };
   const d = new Date(iso);
+  const mon = d.toLocaleDateString('ro-RO', { month: 'short' }).replace('.', '');
   return {
-    month: d.toLocaleDateString('ro-RO', { month: 'short' }).replace('.', ''),
+    month: mon.charAt(0).toUpperCase() + mon.slice(1),
     day: String(d.getDate()),
   };
 }
@@ -113,7 +135,7 @@ function dayGroupLabel(iso) {
   yest.setDate(today.getDate() - 1);
   if (d.toDateString() === today.toDateString()) return 'Azi';
   if (d.toDateString() === yest.toDateString()) return 'Ieri';
-  return d.toLocaleDateString('ro-RO', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  return d.toLocaleDateString('ro-RO', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
 function mapAuthError(err) {
@@ -145,15 +167,11 @@ function toast(message, isError = false) {
   }, 3400);
 }
 
-function catColorStyle(colorKey) {
-  const c = CAT_COLORS[colorKey] || CAT_COLORS.blue;
+function catColors(colorKey) {
+  const c = CAT_COLORS[colorKey] || CAT_COLORS.grey;
   return state.theme === 'dark'
-    ? `background:${c.darkBg};color:${c.darkText}`
-    : `background:${c.bg};color:${c.text}`;
-}
-
-function catEmoji(iconKey) {
-  return (CAT_ICONS[iconKey] || CAT_ICONS.box).emoji;
+    ? { bg: c.darkBg, text: c.darkText }
+    : { bg: c.bg, text: c.text };
 }
 
 function makeQrSvg(code) {
@@ -162,6 +180,56 @@ function makeQrSvg(code) {
   qr.addData(`zbor://item/${code}`);
   qr.make();
   return qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
+}
+
+// ── Reusable Phone Building Blocks (InventoryComponents.kt) ──────────────────
+
+function zborLogo(size = 'md') {
+  return `<div class="zbor-logo-circle zbor-logo-${size}" aria-hidden="true"><span>zbor</span></div>`;
+}
+
+function softPill(label, fg, bg, { icon = '', small = false, extraCls = '' } = {}) {
+  return `<span class="soft-pill ${small ? 'soft-pill-sm' : ''} ${extraCls}" style="color:${fg};background:${bg}">
+    ${icon ? svgIcon(icon, small ? 11 : 13) : ''}
+    <span>${esc(label)}</span>
+  </span>`;
+}
+
+function categoryPill(cat, { small = false, extraCls = '' } = {}) {
+  if (!cat) {
+    return softPill('Fără categorie', 'var(--text-muted)', 'rgba(110,115,119,0.12)', { small, extraCls });
+  }
+  const c = catColors(cat.color);
+  return `<span class="soft-pill ${small ? 'soft-pill-sm' : ''} ${extraCls}" style="color:${c.text};background:${c.bg}">
+    ${catIconSvg(cat.icon, small ? 11 : 13)}
+    <span>${esc(cat.name)}</span>
+  </span>`;
+}
+
+function iconTile(iconName, fg, bg, size = 42, isCategory = false) {
+  const iconSize = Math.round(size * 0.52);
+  const svg = isCategory ? catIconSvg(iconName, iconSize) : svgIcon(iconName, iconSize);
+  return `<div class="icon-tile icon-tile-${size}" style="color:${fg};background:${bg}">${svg}</div>`;
+}
+
+function itemThumb(item, cat, small48 = false) {
+  const cls = `item-thumb ${small48 ? 'item-thumb-48' : ''}`;
+  if (item.photo_url) {
+    return `<div class="${cls}" style="background:var(--surface-alt)"><img src="${esc(item.photo_url)}" alt="${esc(item.name)}" loading="lazy" /></div>`;
+  }
+  const c = catColors(cat?.color);
+  return `<div class="${cls}" style="color:${c.text};background:${c.bg}">${catIconSvg(cat?.icon, small48 ? 22 : 26)}</div>`;
+}
+
+function emptyState(iconName, title, sub, actionHtml = '') {
+  return `
+    <div class="zbor-card empty-state">
+      ${iconTile(iconName, 'var(--primary)', 'var(--primary-soft)', 56)}
+      <div class="empty-title">${esc(title)}</div>
+      ${sub ? `<div class="empty-sub">${esc(sub)}</div>` : ''}
+      ${actionHtml}
+    </div>
+  `;
 }
 
 // ── Derived Snapshot (matching InventoryModels.kt) ────────────────────────────
@@ -201,6 +269,7 @@ function derived() {
     (sum, i) => sum + Number(i.quantity || 0) * Number(i.value_ron || 0),
     0,
   );
+  const totalUnits = activeItems.reduce((sum, i) => sum + Number(i.quantity || 0), 0);
 
   return {
     catById,
@@ -218,6 +287,7 @@ function derived() {
     overdueLoans,
     returnedLoans,
     totalValue,
+    totalUnits,
   };
 }
 
@@ -434,13 +504,14 @@ function render() {
   const attentionCount = snap.outOfStock.length + snap.overdueLoans.length;
 
   const navItems = [
-    { id: 'home',      label: 'Acasă',       icon: '🏠', badge: attentionCount || 0 },
-    { id: 'inventory', label: 'Inventar',    icon: '📦', badge: 0 },
-    { id: 'loans',     label: 'Împrumuturi', icon: '🤝', badge: snap.activeLoans.length || 0 },
-    { id: 'activity',  label: 'Activitate',  icon: '🕒', badge: 0 },
-    { id: 'catalog',   label: 'Catalog',     icon: '⚙️', badge: 0 },
+    { id: 'home',      label: 'Acasă',       icon: 'home',      badge: attentionCount || 0, dot: attentionCount > 0 },
+    { id: 'inventory', label: 'Inventar',    icon: 'inventory', badge: 0 },
+    { id: 'loans',     label: 'Împrumuturi', icon: 'loans',     badge: snap.activeLoans.length || 0 },
+    { id: 'activity',  label: 'Activitate',  icon: 'activity',  badge: 0 },
+    { id: 'catalog',   label: 'Catalog',     icon: 'catalog',   badge: 0 },
   ];
 
+  const activeIdx = Math.max(0, navItems.findIndex((n) => n.id === state.route));
   const av = avatarUrl();
   const uname = displayName();
 
@@ -448,7 +519,7 @@ function render() {
     <div class="shell">
       <aside class="sidebar">
         <div class="brand-row">
-          <img src="./zbor-logo.jpg" alt="Zbor" />
+          ${zborLogo('sm')}
           <div>
             <div class="brand-title">Zbor Hub</div>
             <div class="brand-sub">Inventar Politehnica</div>
@@ -459,9 +530,9 @@ function render() {
             .map(
               (n) => `
             <button class="nav-btn ${state.route === n.id ? 'active' : ''}" data-route="${n.id}">
-              <span>${n.icon}</span>
+              ${svgIcon(n.icon, 20)}
               <span>${n.label}</span>
-              ${n.badge ? `<span class="nav-badge">${n.badge}</span>` : ''}
+              ${n.badge ? `<span class="nav-badge ${n.id === 'loans' ? 'nav-badge-blue' : ''}">${n.badge}</span>` : ''}
             </button>`,
             )
             .join('')}
@@ -475,40 +546,51 @@ function render() {
             </div>
           </div>
           <div class="sidebar-actions">
-            <button class="btn btn-outline btn-sm" id="btn-theme" style="flex:1">${state.theme === 'dark' ? '☀️ Light' : '🌙 Dark'}</button>
-            <button class="btn btn-danger-soft btn-sm" id="btn-logout">Ieși</button>
+            <button class="z-pill-btn z-pill-outline z-pill-btn-sm" id="btn-theme" style="flex:1">
+              ${svgIcon(state.theme === 'dark' ? 'sun' : 'moon', 15)}
+              <span>${state.theme === 'dark' ? 'Light' : 'Dark'}</span>
+            </button>
+            <button class="z-pill-btn z-pill-soft-coral z-pill-btn-sm" id="btn-logout">
+              ${svgIcon('logout', 15)}
+              <span>Ieși</span>
+            </button>
           </div>
         </div>
       </aside>
 
       <div class="main-wrap">
-        <header class="mobile-topbar">
-          <div class="mobile-brand">
-            <img src="./zbor-logo.jpg" alt="Zbor" />
-            <span>Zbor Hub</span>
-          </div>
-          <div style="display:flex;gap:8px;align-items:center">
-            <button class="btn btn-outline btn-sm" id="btn-theme-mobile">${state.theme === 'dark' ? '☀️' : '🌙'}</button>
-            <button class="btn btn-primary btn-sm" id="btn-add-mobile">+ Adaugă</button>
-          </div>
-        </header>
-
         <main class="main-container">
-          ${state.loadError ? `<div class="form-error">${esc(state.loadError)} <button class="btn btn-sm btn-outline" id="btn-retry-load" style="margin-left:8px">Reîncearcă</button></div>` : ''}
-          ${state.loading ? `<div class="card empty-state"><p>Se încarcă datele din Supabase…</p></div>` : renderRoute(snap)}
+          ${state.loadError ? `<div class="form-error">${esc(state.loadError)} <button class="z-pill-btn z-pill-outline z-pill-btn-sm" id="btn-retry-load" style="margin-left:8px">Reîncearcă</button></div>` : ''}
+          ${
+            state.loading
+              ? `<div class="zbor-card empty-state"><div class="zbor-logo-circle zbor-logo-md"><span>zbor</span></div><div class="empty-sub">Se încarcă inventarul din Supabase…</div></div>`
+              : renderRoute(snap)
+          }
         </main>
       </div>
 
-      <nav class="bottom-nav">
-        ${navItems
-          .map(
-            (n) => `
-          <button class="${state.route === n.id ? 'active' : ''}" data-route="${n.id}">
-            <span>${n.icon}</span>
-            <span>${n.label}</span>
-          </button>`,
-          )
-          .join('')}
+      ${
+        state.route === 'inventory'
+          ? `<button class="fab-add" id="fab-main" aria-label="Adaugă obiect">${svgIcon('add', 26)}</button>`
+          : state.route === 'loans'
+            ? `<button class="fab-add" id="fab-main" aria-label="Împrumută">${svgIcon('loans', 24)}</button>`
+            : ''
+      }
+
+      <nav class="floating-dock" aria-label="Navigare principală">
+        <div class="dock-track" style="--active-idx:${activeIdx}">
+          <div class="dock-indicator" aria-hidden="true"></div>
+          ${navItems
+            .map(
+              (n) => `
+            <button class="dock-btn ${state.route === n.id ? 'active' : ''}" data-route="${n.id}">
+              ${svgIcon(n.icon, 21)}
+              ${n.dot ? '<span class="dock-dot" aria-hidden="true"></span>' : ''}
+              <span>${n.label}</span>
+            </button>`,
+            )
+            .join('')}
+        </div>
       </nav>
     </div>
   `;
@@ -521,13 +603,19 @@ function render() {
 function renderAuth() {
   const isReg = state.authTab === 'register';
   const isReset = state.authTab === 'reset';
+  const title = isReset ? 'Resetare parolă' : isReg ? 'Creează cont' : 'Intră în cont';
   return `
     <div class="auth-page">
+      <div class="auth-stamp">
+        ${zborLogo('lg')}
+        <div class="auth-stamp-sub">Zbor Hub Politehnica</div>
+      </div>
+
       <div class="auth-card">
-        <div class="auth-brand">
-          <img src="./zbor-logo.jpg" alt="Zbor" class="auth-logo" />
-          <h1>Inventarul Zbor Hub</h1>
-          <p>Tot ce are hub-ul de la Poli, sincronizat cu aplicația.</p>
+        <div class="auth-header">
+          <h1>${title}</h1>
+          <div class="auth-rule"></div>
+          <p>Inventarul hub-ului, sincronizat cu aplicația de pe telefon.</p>
         </div>
 
         ${
@@ -549,13 +637,19 @@ function renderAuth() {
               ? `
             <div class="field">
               <label>Nume / poreclă</label>
-              <input class="input" name="username" required placeholder="ex. Andrei" autocomplete="name" />
+              <div class="field-icon-wrap">
+                <span class="field-icon-left">${svgIcon('user', 18)}</span>
+                <input class="input" name="username" required placeholder="ex. Andrei" autocomplete="name" />
+              </div>
             </div>`
               : ''
           }
           <div class="field">
             <label>Email</label>
-            <input class="input" type="email" name="email" required placeholder="nume@email.com" autocomplete="email" />
+            <div class="field-icon-wrap">
+              <span class="field-icon-left">${svgIcon('mail', 18)}</span>
+              <input class="input" type="email" name="email" required placeholder="nume@email.com" autocomplete="email" />
+            </div>
           </div>
           ${
             isReset
@@ -563,10 +657,16 @@ function renderAuth() {
               : `
             <div class="field">
               <label>Parolă</label>
-              <input class="input" type="password" name="password" required minlength="6" placeholder="Minim 6 caractere" autocomplete="${isReg ? 'new-password' : 'current-password'}" />
+              <div class="field-icon-wrap has-toggle">
+                <span class="field-icon-left">${svgIcon('lock', 18)}</span>
+                <input class="input" id="auth-password-input" type="${state.showPassword ? 'text' : 'password'}" name="password" required minlength="6" placeholder="Minim 6 caractere" autocomplete="${isReg ? 'new-password' : 'current-password'}" />
+                <button type="button" class="field-toggle-btn" id="btn-toggle-pw" aria-label="Arată sau ascunde parola">
+                  ${svgIcon(state.showPassword ? 'eyeOff' : 'eye', 18)}
+                </button>
+              </div>
             </div>`
           }
-          <button class="btn btn-primary btn-block" type="submit" ${state.authBusy ? 'disabled' : ''}>
+          <button class="z-pill-btn z-pill-filled z-pill-btn-block" type="submit" style="margin-top:6px" ${state.authBusy ? 'disabled' : ''}>
             ${
               state.authBusy
                 ? 'Se procesează…'
@@ -581,15 +681,15 @@ function renderAuth() {
 
         ${
           isReset
-            ? `<button class="btn btn-outline btn-block" style="margin-top:12px" data-auth-tab="login">← Înapoi la autentificare</button>`
+            ? `<button class="z-pill-btn z-pill-outline z-pill-btn-block" style="margin-top:12px" data-auth-tab="login">${svgIcon('arrowBack', 16)}<span>Înapoi la autentificare</span></button>`
             : `
-          <div class="divider-text">sau</div>
-          <button class="btn btn-google" id="btn-google" type="button" ${state.authBusy ? 'disabled' : ''}>
+          <div class="divider-text">sau continuă cu</div>
+          <button class="btn-google" id="btn-google" type="button" ${state.authBusy ? 'disabled' : ''}>
             <svg width="18" height="18" viewBox="0 0 24 24"><path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.4h6.5c-.3 1.5-1.1 2.8-2.4 3.6v3h3.9c2.3-2.1 3.5-5.2 3.5-8.7z"/><path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-2.9l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.1 0-5.8-2.1-6.8-5H1.2v3.1C3.2 21.4 7.3 24 12 24z"/><path fill="#FBBC05" d="M5.2 14.3c-.2-.7-.4-1.5-.4-2.3s.1-1.6.4-2.3V6.6H1.2C.4 8.2 0 10.1 0 12s.4 3.8 1.2 5.4l4-3.1z"/><path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4C17.9 1.2 15.2 0 12 0 7.3 0 3.2 2.6 1.2 6.6l4 3.1c1-2.9 3.7-4.9 6.8-4.9z"/></svg>
-            Continuă cu Google
+            <span>Continuă cu Google</span>
           </button>
-          <div style="text-align:center;margin-top:14px">
-            <button type="button" class="section-link" data-auth-tab="reset">Ai uitat parola?</button>
+          <div class="text-link-row">
+            <button type="button" class="text-link" data-auth-tab="reset">Ai uitat parola?</button>
           </div>`
         }
       </div>
@@ -605,148 +705,227 @@ function renderRoute(snap) {
   return renderCatalog(snap);
 }
 
+// ── Acasă (InventoryHomeScreen.kt) ────────────────────────────────────────────
+
 function renderHome(snap) {
   const uname = displayName();
-  const attention = [
-    ...snap.overdueLoans.map((l) => ({ type: 'overdue', loan: l, item: snap.itemById.get(l.item_id) })),
-    ...snap.lowStock.map((i) => ({ type: 'low', item: i })),
-  ];
+  const recent = [...snap.activeItems]
+    .sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0))
+    .slice(0, 10);
 
   return `
-    <div class="page-header">
-      <div>
-        <h1 class="page-title">Hei, ${esc(uname)} 👋</h1>
-        <p class="page-sub">Privire de ansamblu asupra inventarului Zbor Hub Politehnica</p>
-      </div>
+    <div class="screen-header-row">
+      <h1 class="greeting-title">Hei, ${esc(uname)} 👋</h1>
       <div class="header-actions">
-        <button class="btn btn-outline" id="btn-export-home">⬇ Export CSV</button>
-        <button class="btn btn-soft" id="btn-lend-home">🤝 Împrumută</button>
-        <button class="btn btn-primary" id="btn-add-home">+ Adaugă obiect</button>
+        <button class="round-action round-action-ghost" id="btn-theme-mobile" aria-label="Schimbă tema">
+          ${svgIcon(state.theme === 'dark' ? 'sun' : 'moon', 20)}
+        </button>
+        <button class="round-action" id="btn-print-all" title="Printează etichete QR" aria-label="Printează etichete QR">
+          ${svgIcon('qr', 21)}
+        </button>
       </div>
     </div>
 
-    <div class="card hub-banner">
-      <div class="hub-banner-left">
-        <img src="./zbor-logo.jpg" alt="Zbor" />
+    <div class="zbor-card hub-card">
+      <div class="hub-card-left">
+        ${zborLogo('md')}
         <div>
-          <div class="hub-banner-title">Zbor Hub Politehnica</div>
-          <div class="hub-banner-sub">${snap.activeItems.length} obiecte active · ${snap.categories.length} categorii · ${snap.locations.length} locații</div>
+          <div class="hub-eyebrow-label">Hub-ul meu</div>
+          <div class="hub-name">Zbor Hub Politehnica</div>
         </div>
       </div>
-      <button class="btn btn-outline btn-sm" id="btn-print-all">🖨 Printează etichete QR</button>
+      <div class="header-actions desktop-only">
+        <button class="z-pill-btn z-pill-outline z-pill-btn-sm" id="btn-export-home">
+          ${svgIcon('download', 15)}<span>Export CSV</span>
+        </button>
+      </div>
     </div>
 
     <div class="stats-grid">
-      <button class="stat-card" data-go-inv="all">
-        <div class="stat-icon" style="background:var(--primary-soft);color:var(--primary)">📦</div>
+      <button class="zbor-card card-clickable stat-tile" data-go-inv="all">
+        ${iconTile('inventory', 'var(--primary)', 'var(--primary-soft)', 34)}
         <div class="stat-value">${snap.activeItems.length}</div>
-        <div class="stat-label">Obiecte</div>
+        <div class="eyebrow">Obiecte</div>
       </button>
-      <button class="stat-card" data-go-route="loans">
-        <div class="stat-icon" style="background:var(--amber-soft);color:var(--amber)">🤝</div>
+      <button class="zbor-card card-clickable stat-tile" data-go-route="loans">
+        ${iconTile('loans', 'var(--amber)', 'var(--amber-soft)', 34)}
         <div class="stat-value">${snap.activeLoans.length}</div>
-        <div class="stat-label">Împrumutate</div>
+        <div class="eyebrow">Împrumutate</div>
       </button>
-      <button class="stat-card" data-go-inv="low">
-        <div class="stat-icon" style="background:var(--danger-soft);color:var(--danger)">⚠️</div>
+      <button class="zbor-card card-clickable stat-tile" data-go-inv="low">
+        ${iconTile('warning', 'var(--alert)', 'var(--alert-soft)', 34)}
         <div class="stat-value">${snap.lowStock.length + snap.outOfStock.length}</div>
-        <div class="stat-label">Stoc mic / epuizat</div>
+        <div class="eyebrow">Stoc mic</div>
       </button>
-      <div class="stat-card">
-        <div class="stat-icon" style="background:var(--green-soft);color:var(--green)">💰</div>
+      <div class="zbor-card stat-tile">
+        ${iconTile('payments', 'var(--green)', 'var(--green-soft)', 34)}
         <div class="stat-value">${esc(fmtMoney(snap.totalValue))}</div>
-        <div class="stat-label">Valoare totală</div>
+        <div class="eyebrow">Valoare</div>
       </div>
+    </div>
+
+    <div class="quick-actions-row">
+      <button class="z-pill-btn z-pill-filled" id="btn-add-home">
+        ${svgIcon('add', 18)}<span>Adaugă obiect</span>
+      </button>
+      <button class="z-pill-btn z-pill-soft" id="btn-lend-home">
+        ${svgIcon('loans', 18)}<span>Împrumută</span>
+      </button>
     </div>
 
     ${
       snap.outOfStock.length
         ? `
-      <div class="section-header">
-        <h2 class="section-title">Epuizate (${snap.outOfStock.length})</h2>
+      <div class="section-row">
+        <h2 class="section-row-title">Epuizate · ${snap.outOfStock.length}</h2>
       </div>
       <div class="stack">
         ${snap.outOfStock
-          .map(
-            (item) => `
-          <div class="card out-card">
-            <div style="cursor:pointer" data-open-item="${item.id}">
-              <div class="loan-title">${esc(item.name)} <span class="pill pill-danger">Epuizat</span></div>
-              <div class="loan-sub">${esc(item.code)} · ${esc(snap.locById.get(item.location_id)?.name || 'Fără locație')}</div>
-            </div>
-            <div class="header-actions">
-              <button class="btn btn-primary btn-sm" data-refill="${item.id}">Reumple</button>
-              <button class="btn btn-outline btn-sm" data-snooze="${item.id}">Amână</button>
-              <button class="btn btn-danger-soft btn-sm" data-archive="${item.id}">Arhivează</button>
-            </div>
-          </div>`,
-          )
+          .map((item) => {
+            const cat = snap.catById.get(item.category_id);
+            const loc = snap.locById.get(item.location_id);
+            return `
+              <div class="zbor-card out-stock-card">
+                <div class="out-stock-top" data-open-item="${item.id}">
+                  ${itemThumb(item, cat, true)}
+                  <div class="attention-body">
+                    <div class="row-title">${esc(item.name)}</div>
+                    <div class="row-sub">${esc([item.code, loc?.name].filter(Boolean).join(' · '))}</div>
+                  </div>
+                  ${softPill('Epuizat', 'var(--alert)', 'var(--alert-soft)', { small: true })}
+                </div>
+                <div class="out-stock-actions">
+                  <button class="z-pill-btn z-pill-filled z-pill-btn-sm" data-refill="${item.id}">
+                    ${svgIcon('cartAdd', 15)}<span>Reumple</span>
+                  </button>
+                  <button class="z-pill-btn z-pill-soft z-pill-btn-sm" data-snooze="${item.id}">
+                    ${svgIcon('snooze', 15)}<span>Amână</span>
+                  </button>
+                  <button class="z-pill-btn z-pill-soft-coral z-pill-btn-sm" data-archive="${item.id}">
+                    ${svgIcon('trash', 15)}<span>Șterge</span>
+                  </button>
+                </div>
+              </div>`;
+          })
           .join('')}
       </div>`
         : ''
     }
 
-    <div class="section-header">
-      <h2 class="section-title">Necesită atenție</h2>
+    <div class="section-row">
+      <h2 class="section-row-title">Necesită atenție</h2>
     </div>
     ${
-      attention.length
-        ? `<div class="stack">
-            ${attention
-              .map((entry) =>
-                entry.type === 'overdue'
-                  ? `
-                <div class="card loan-card">
-                  <div class="date-box overdue">
-                    <span class="month">${esc(monthDay(entry.loan.due_at).month)}</span>
-                    <span class="day">${esc(monthDay(entry.loan.due_at).day)}</span>
-                  </div>
-                  <div class="loan-info" style="cursor:pointer" data-open-item="${entry.loan.item_id}">
-                    <div class="loan-title">${esc(entry.item?.name || 'Obiect')} <span class="pill pill-danger">Întârziat</span></div>
-                    <div class="loan-sub">${esc(entry.loan.borrower_name)} · trebuia returnat pe ${esc(fmtDate(entry.loan.due_at))}</div>
-                  </div>
-                  <button class="btn btn-soft btn-sm" data-return-loan="${entry.loan.id}">Returnează</button>
-                </div>`
-                  : `
-                <div class="card out-card" style="cursor:pointer" data-open-item="${entry.item.id}">
-                  <div>
-                    <div class="loan-title">${esc(entry.item.name)} <span class="pill pill-amber">Stoc mic</span></div>
-                    <div class="loan-sub">Au mai rămas ${fmtQty(entry.item.quantity)} ${esc(entry.item.unit)} · minim ${fmtQty(entry.item.min_quantity)}</div>
-                  </div>
-                  <button class="btn btn-soft btn-sm" data-refill="${entry.item.id}">Reumple</button>
-                </div>`,
+      snap.overdueLoans.length + snap.lowStock.length + snap.outOfStock.length === 0
+        ? `
+      <div class="zbor-card attention-row">
+        ${iconTile('checkCircle', 'var(--green)', 'var(--green-soft)', 42)}
+        <div class="attention-body">
+          <div class="row-title">Totul e în ordine</div>
+          <div class="row-sub">Niciun împrumut întârziat și niciun stoc sub limită.</div>
+        </div>
+      </div>`
+        : `<div class="stack">
+            ${snap.overdueLoans
+              .slice(0, 4)
+              .map((loan) => {
+                const item = snap.itemById.get(loan.item_id);
+                return `
+                  <div class="zbor-card card-clickable attention-row" data-open-item="${loan.item_id}">
+                    ${iconTile('eventBusy', 'var(--alert)', 'var(--alert-soft)', 38)}
+                    <div class="attention-body">
+                      <div class="row-title">${esc(item?.name || 'Obiect')}</div>
+                      <div class="row-sub">${esc(loan.borrower_name)} · termen depășit ${esc(fmtDate(loan.due_at))}</div>
+                    </div>
+                    <span style="color:var(--text-muted)">${svgIcon('chevronRight', 20)}</span>
+                  </div>`;
+              })
+              .join('')}
+            ${snap.lowStock
+              .slice(0, 5)
+              .map(
+                (item) => `
+                  <div class="zbor-card card-clickable attention-row" data-open-item="${item.id}">
+                    ${iconTile('warning', 'var(--amber)', 'var(--amber-soft)', 38)}
+                    <div class="attention-body">
+                      <div class="row-title">${esc(item.name)}</div>
+                      <div class="row-sub">Mai sunt ${esc(fmtQtyUnit(snap.available(item), item.unit))} · minim ${esc(fmtQty(item.min_quantity))}</div>
+                    </div>
+                    <span style="color:var(--text-muted)">${svgIcon('chevronRight', 20)}</span>
+                  </div>`,
               )
               .join('')}
           </div>`
-        : `<div class="card"><div class="loan-title">Totul e în ordine ✅</div><div class="loan-sub">Niciun împrumut întârziat, niciun stoc mic.</div></div>`
     }
 
-    <div class="section-header">
-      <h2 class="section-title">Împrumuturi active (${snap.activeLoans.length})</h2>
-      <button class="section-link" data-go-route="loans">Vezi tot →</button>
-    </div>
     ${
       snap.activeLoans.length
-        ? `<div class="stack">${snap.activeLoans.slice(0, 5).map((l) => renderLoanCard(l, snap)).join('')}</div>`
-        : `<div class="card"><div class="loan-sub">Nu există împrumuturi active acum.</div></div>`
+        ? `
+      <div class="section-row">
+        <h2 class="section-row-title">Împrumuturi active</h2>
+        <button class="section-arrow-btn" data-go-route="loans" aria-label="Vezi toate împrumuturile">${svgIcon('arrowForward', 20)}</button>
+      </div>
+      <div class="h-scroll">
+        ${snap.activeLoans.slice(0, 10).map((l) => renderLoanCard(l, snap, false)).join('')}
+      </div>`
+        : ''
     }
 
-    <div class="section-header">
-      <h2 class="section-title">Activitate recentă</h2>
-      <button class="section-link" data-go-route="activity">Vezi tot →</button>
-    </div>
-    <div class="card">
-      ${
-        state.movements.length
-          ? state.movements
-              .slice(0, 6)
-              .map((m) => renderMovementRow(m, snap))
-              .join('')
-          : `<div class="loan-sub">Încă nu există modificări de stoc.</div>`
-      }
-    </div>
+    ${
+      recent.length
+        ? `
+      <div class="section-row">
+        <h2 class="section-row-title">Adăugate recent</h2>
+        <button class="section-arrow-btn" data-go-route="inventory" aria-label="Vezi tot inventarul">${svgIcon('arrowForward', 20)}</button>
+      </div>
+      <div class="h-scroll">
+        ${recent
+          .map((item) => {
+            const cat = snap.catById.get(item.category_id);
+            const c = catColors(cat?.color);
+            return `
+              <div class="zbor-card card-clickable recent-card" data-open-item="${item.id}">
+                <div class="recent-cover" style="background:${item.photo_url ? 'var(--surface-alt)' : c.bg};color:${c.text}">
+                  ${
+                    item.photo_url
+                      ? `<img src="${esc(item.photo_url)}" alt="${esc(item.name)}" loading="lazy" />`
+                      : catIconSvg(cat?.icon, 44)
+                  }
+                  ${categoryPill(cat, { small: true, extraCls: 'recent-pill-corner' })}
+                </div>
+                <div class="recent-body">
+                  <div class="row-title">${esc(item.name)}</div>
+                  <div class="row-sub">${esc(item.code)} · ${esc(fmtQtyUnit(item.quantity, item.unit))}</div>
+                </div>
+              </div>`;
+          })
+          .join('')}
+      </div>`
+        : ''
+    }
+
+    ${
+      state.movements.length
+        ? `
+      <div class="section-row">
+        <h2 class="section-row-title">Activitate recentă</h2>
+        <button class="section-arrow-btn" data-go-route="activity" aria-label="Vezi toată activitatea">${svgIcon('arrowForward', 20)}</button>
+      </div>
+      <div class="zbor-card zbor-card-flush">
+        ${state.movements.slice(0, 5).map((m) => renderMovementLine(m, snap, true)).join('')}
+      </div>`
+        : ''
+    }
+
+    ${
+      snap.activeItems.length === 0
+        ? `<div style="margin-top:14px">${emptyState('inventory', 'Inventarul e gol', 'Adaugă primul obiect al hub-ului ca să începi.', `<button class="z-pill-btn z-pill-filled" id="btn-add-empty">${svgIcon('add', 18)}<span>Adaugă obiect</span></button>`)}</div>`
+        : ''
+    }
   `;
 }
+
+// ── Inventar (InventoryListScreen.kt + ItemCard) ──────────────────────────────
 
 function renderInventory(snap) {
   const q = state.invSearch.trim().toLowerCase();
@@ -764,115 +943,142 @@ function renderInventory(snap) {
     if (state.invCategory && item.category_id !== state.invCategory) return false;
     if (state.invLocation && item.location_id !== state.invLocation) return false;
     if (q) {
-      const hay = `${item.name} ${item.code} ${item.serial || ''} ${item.description || ''}`.toLowerCase();
+      const catName = snap.catById.get(item.category_id)?.name || '';
+      const hay = `${item.name} ${item.code} ${item.serial || ''} ${item.description || ''} ${catName}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
   });
 
   list = [...list].sort((a, b) => {
-    if (state.invSort === 'recent') return new Date(b.created_at) - new Date(a.created_at);
-    if (state.invSort === 'quantity') return Number(b.quantity) - Number(a.quantity);
+    if (state.invSort === 'recent') return new Date(b.created_at || 0) - new Date(a.created_at || 0);
+    if (state.invSort === 'quantity') return snap.available(a) - snap.available(b);
     if (state.invSort === 'code') return a.code.localeCompare(b.code);
     return a.name.localeCompare(b.name, 'ro');
   });
 
-  const totalUnits = list.reduce((s, i) => s + Number(i.quantity || 0), 0);
+  const lowCount = snap.lowStock.length;
+  const loanCount = snap.activeItems.filter((i) => snap.onLoan(i.id) > 0).length;
   const filters = [
-    ['all', 'Toate'],
-    ['low', 'Stoc mic'],
-    ['on_loan', 'Împrumutate'],
-    ['consumables', 'Consumabile'],
-    ['broken', 'Defecte'],
-    ['archived', 'Arhivate'],
+    ['all', 'Toate', null],
+    ['low', 'Stoc mic', lowCount],
+    ['on_loan', 'Împrumutate', loanCount],
+    ['consumables', 'Consumabile', null],
+    ['broken', 'Defecte', null],
+    ['archived', 'Arhivate', null],
   ];
+  const sortMeta = SORTS.find((s) => s.id === state.invSort) || SORTS[0];
 
   return `
-    <div class="page-header">
+    <div class="screen-header-row">
       <div>
-        <h1 class="page-title">Inventar</h1>
-        <p class="page-sub">${list.length} obiecte · ${fmtQty(totalUnits)} bucăți</p>
+        <h1 class="inv-title">Inventar</h1>
+        <p class="inv-sub">${snap.activeItems.length} obiecte · ${fmtQty(snap.totalUnits)} bucăți în hub</p>
       </div>
       <div class="header-actions">
-        <button class="btn btn-outline" id="btn-export-inv">⬇ CSV</button>
-        <button class="btn btn-soft" id="btn-print-filtered">🖨 Etichete QR</button>
-        <button class="btn btn-primary" id="btn-add-inv">+ Adaugă obiect</button>
+        <button class="z-pill-btn z-pill-outline z-pill-btn-sm desktop-only" id="btn-export-inv">${svgIcon('download', 15)}<span>CSV</span></button>
+        <button class="z-pill-btn z-pill-filled z-pill-btn-sm desktop-only" id="btn-add-inv">${svgIcon('add', 16)}<span>Adaugă</span></button>
+        <button class="round-action" id="btn-print-filtered" title="Printează etichete QR" aria-label="Printează etichete QR">${svgIcon('qr', 21)}</button>
       </div>
     </div>
 
-    <div class="toolbar">
-      <div class="search-input-wrap">
-        <span class="search-icon">🔍</span>
-        <input class="input" id="inv-search" value="${esc(state.invSearch)}" placeholder="Caută după nume, cod (ZB-0001), serie…" />
-      </div>
-      <select class="input" id="inv-cat" style="width:auto;min-width:165px">
-        <option value="">Toate categoriile</option>
-        ${state.categories.map((c) => `<option value="${c.id}" ${state.invCategory === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
-      </select>
-      <select class="input" id="inv-loc" style="width:auto;min-width:155px">
-        <option value="">Toate locațiile</option>
-        ${state.locations.map((l) => `<option value="${l.id}" ${state.invLocation === l.id ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}
-      </select>
-      <select class="input" id="inv-sort" style="width:auto;min-width:140px">
-        <option value="name" ${state.invSort === 'name' ? 'selected' : ''}>Sortare: Nume</option>
-        <option value="recent" ${state.invSort === 'recent' ? 'selected' : ''}>Sortare: Cele mai noi</option>
-        <option value="quantity" ${state.invSort === 'quantity' ? 'selected' : ''}>Sortare: Cantitate</option>
-        <option value="code" ${state.invSort === 'code' ? 'selected' : ''}>Sortare: Cod</option>
-      </select>
+    <div class="search-pill">
+      <span class="search-pill-ico">${svgIcon('search', 19)}</span>
+      <input id="inv-search" value="${esc(state.invSearch)}" placeholder="Caută după nume, cod (ZB-0001), serie…" />
+      ${state.invSearch ? `<button class="search-clear-btn" id="btn-clear-inv-search" aria-label="Șterge căutarea">${svgIcon('close', 17)}</button>` : ''}
     </div>
 
-    <div class="filter-pills">
-      ${filters.map(([id, lbl]) => `<button class="chip ${state.invFilter === id ? 'active' : ''}" data-inv-filter="${id}">${lbl}</button>`).join('')}
+    <div class="filter-row">
+      ${filters
+        .map(([id, lbl, count]) => {
+          const txt = count && count > 0 ? `${lbl} · ${count}` : lbl;
+          return `<button class="filter-pill ${state.invFilter === id ? 'selected' : ''}" data-inv-filter="${id}">${esc(txt)}</button>`;
+        })
+        .join('')}
+    </div>
+
+    ${
+      state.categories.length
+        ? `<div class="filter-row">
+            <button class="filter-pill ${!state.invCategory ? 'selected' : ''}" data-inv-cat="">Toate categoriile</button>
+            ${state.categories
+              .map((c) => {
+                const n = snap.activeItems.filter((i) => i.category_id === c.id).length;
+                return `<button class="filter-pill ${state.invCategory === c.id ? 'selected' : ''}" data-inv-cat="${c.id}">${esc(c.name)} · ${n}</button>`;
+              })
+              .join('')}
+          </div>`
+        : ''
+    }
+
+    ${
+      state.locations.length
+        ? `<div class="filter-row">
+            <button class="filter-pill ${!state.invLocation ? 'selected' : ''}" data-inv-loc="">
+              ${svgIcon('place', 13)}<span>Toate locațiile</span>
+            </button>
+            ${state.locations
+              .map(
+                (l) =>
+                  `<button class="filter-pill ${state.invLocation === l.id ? 'selected' : ''}" data-inv-loc="${l.id}">${esc(l.name)}</button>`,
+              )
+              .join('')}
+          </div>`
+        : ''
+    }
+
+    <div class="results-bar">
+      <div class="results-count">${list.length} ${list.length === 1 ? 'rezultat' : 'rezultate'}</div>
+      <button class="sort-btn" id="btn-cycle-sort" type="button">
+        ${svgIcon('sort', 16)}
+        <span>Sortare: ${esc(sortMeta.label)}</span>
+      </button>
     </div>
 
     ${
       list.length
-        ? `<div class="items-grid">${list.map((item) => renderItemCard(item, snap)).join('')}</div>`
-        : `<div class="card empty-state"><div class="emoji">📦</div><strong>Nu am găsit niciun obiect</strong><p>Încearcă alt filtru sau adaugă un obiect nou.</p></div>`
+        ? `<div class="items-list">${list.map((item) => renderItemRowCard(item, snap)).join('')}</div>`
+        : snap.activeItems.length === 0
+          ? emptyState('inventory', 'Inventarul e gol', 'Adaugă primul obiect cu butonul albastru.', `<button class="z-pill-btn z-pill-filled" id="btn-add-empty-list">${svgIcon('add', 18)}<span>Adaugă obiect</span></button>`)
+          : emptyState('search', 'Niciun rezultat', 'Încearcă să schimbi filtrele sau textul căutat.')
     }
   `;
 }
 
-function renderItemCard(item, snap) {
+function renderItemRowCard(item, snap) {
   const cat = snap.catById.get(item.category_id);
   const loc = snap.locById.get(item.location_id);
   const avail = snap.available(item);
   const loaned = snap.onLoan(item.id);
-  const statusPill = item.archived
-    ? `<span class="pill pill-muted item-cover-pill">Arhivat</span>`
-    : Number(item.quantity) <= 0
-      ? `<span class="pill pill-danger item-cover-pill">Epuizat</span>`
-      : snap.isLow(item)
-        ? `<span class="pill pill-amber item-cover-pill">Stoc mic</span>`
-        : cat
-          ? `<span class="pill item-cover-pill" style="${catColorStyle(cat.color)}">${catEmoji(cat.icon)} ${esc(cat.name)}</span>`
-          : '';
+  const low = snap.isLow(item) || Number(item.quantity) <= 0;
 
   return `
-    <div class="item-card" data-open-item="${item.id}">
-      <div class="item-cover">
-        ${
-          item.photo_url
-            ? `<img src="${esc(item.photo_url)}" alt="${esc(item.name)}" loading="lazy" />`
-            : `<div class="item-cover-placeholder">${cat ? catEmoji(cat.icon) : '📦'}</div>`
-        }
-        <span class="item-code-pill">${esc(item.code)}</span>
-        ${statusPill}
+    <div class="zbor-card card-clickable item-row-card" data-open-item="${item.id}">
+      ${itemThumb(item, cat, false)}
+      <div class="item-row-mid">
+        <div class="item-row-name">${esc(item.name)}</div>
+        <div class="item-row-meta">${esc([item.code, loc?.name].filter(Boolean).join(' · ') || 'Fără locație')}</div>
+        <div class="item-row-pills">
+          ${categoryPill(cat, { small: true })}
+          ${item.condition === 'broken' ? softPill('Defect', 'var(--alert)', 'var(--alert-soft)', { small: true }) : ''}
+        </div>
       </div>
-      <div class="item-body">
-        <div class="item-title">${esc(item.name)}</div>
-        <div class="item-meta">
-          <span>${esc(loc?.name || 'Fără locație')}</span>
-          <span>${esc(CONDITIONS[item.condition]?.label || item.condition)}</span>
-        </div>
-        <div class="item-stock-row">
-          <span><strong>${fmtQty(avail)}</strong> / ${fmtQty(item.quantity)} ${esc(item.unit)} disponibile</span>
-          ${loaned > 0 ? `<span class="pill pill-blue">${fmtQty(loaned)} împrumutate</span>` : ''}
-        </div>
+      <div class="item-row-right">
+        <div class="item-qty-num ${low ? 'low' : ''}">${fmtQty(avail)}</div>
+        <div class="item-qty-unit">${esc(item.unit === 'buc' ? 'buc' : item.unit)}</div>
+        ${
+          low
+            ? softPill('Stoc mic', 'var(--alert)', 'var(--alert-soft)', { small: true })
+            : loaned > 0
+              ? softPill(`${fmtQty(loaned)} împr.`, 'var(--amber)', 'var(--amber-soft)', { small: true })
+              : ''
+        }
       </div>
     </div>
   `;
 }
+
+// ── Împrumuturi (InventoryLoansScreen.kt) ─────────────────────────────────────
 
 function renderLoans(snap) {
   const q = state.loansSearch.trim().toLowerCase();
@@ -890,93 +1096,158 @@ function renderLoans(snap) {
   });
 
   return `
-    <div class="page-header">
+    <div class="screen-header-row">
       <div>
-        <h1 class="page-title">Împrumuturi</h1>
-        <p class="page-sub">${snap.activeLoans.length} active · ${snap.overdueLoans.length} întârziate</p>
+        <h1 class="inv-title">Împrumuturi</h1>
+        <p class="inv-sub" style="${snap.overdueLoans.length ? 'color:var(--alert);font-weight:600' : ''}">
+          ${snap.activeLoans.length} active · ${snap.overdueLoans.length} întârziate
+        </p>
       </div>
-      <button class="btn btn-primary" id="btn-lend-loans">+ Împrumută</button>
+      <button class="z-pill-btn z-pill-filled z-pill-btn-sm desktop-only" id="btn-lend-loans">
+        ${svgIcon('loans', 16)}<span>Împrumută</span>
+      </button>
     </div>
 
-    <div class="toolbar">
-      <div class="search-input-wrap">
-        <span class="search-icon">🔍</span>
-        <input class="input" id="loans-search" value="${esc(state.loansSearch)}" placeholder="Caută după persoană, scop sau obiect…" />
-      </div>
+    <div class="search-pill">
+      <span class="search-pill-ico">${svgIcon('search', 19)}</span>
+      <input id="loans-search" value="${esc(state.loansSearch)}" placeholder="Caută după persoană, scop sau obiect…" />
+      ${state.loansSearch ? `<button class="search-clear-btn" id="btn-clear-loans-search" aria-label="Șterge căutarea">${svgIcon('close', 17)}</button>` : ''}
     </div>
 
-    <div class="filter-pills">
-      <button class="chip ${state.loansTab === 'active' ? 'active' : ''}" data-loans-tab="active">Active (${snap.activeLoans.length})</button>
-      <button class="chip ${state.loansTab === 'overdue' ? 'active' : ''}" data-loans-tab="overdue">Întârziate (${snap.overdueLoans.length})</button>
-      <button class="chip ${state.loansTab === 'returned' ? 'active' : ''}" data-loans-tab="returned">Returnate (${snap.returnedLoans.length})</button>
+    <div class="filter-row" style="margin-bottom:10px">
+      <button class="filter-pill ${state.loansTab === 'active' ? 'selected' : ''}" data-loans-tab="active">Active · ${snap.activeLoans.length}</button>
+      <button class="filter-pill ${state.loansTab === 'overdue' ? 'selected' : ''}" data-loans-tab="overdue">Întârziate · ${snap.overdueLoans.length}</button>
+      <button class="filter-pill ${state.loansTab === 'returned' ? 'selected' : ''}" data-loans-tab="returned">Returnate · ${snap.returnedLoans.length}</button>
     </div>
 
     ${
       list.length
         ? `<div class="stack">${list.map((l) => renderLoanCard(l, snap, true)).join('')}</div>`
-        : `<div class="card empty-state"><div class="emoji">🤝</div><strong>Niciun împrumut aici</strong><p>Poți înregistra un împrumut nou cu butonul de sus.</p></div>`
+        : emptyState(
+            'loans',
+            state.loansTab === 'overdue' ? 'Niciun împrumut întârziat' : 'Niciun împrumut aici',
+            'Înregistrează un împrumut nou când pleacă ceva din hub.',
+          )
     }
   `;
 }
 
-function renderLoanCard(loan, snap, showDelete = false) {
+function renderLoanCard(loan, snap, fullWidth = false) {
   const item = snap.itemById.get(loan.item_id);
   const overdue = snap.isOverdue(loan);
-  const md = monthDay(loan.returned_at || loan.due_at || loan.out_at);
+  const returned = !!loan.returned_at;
+  const statusColor = returned ? 'var(--text-muted)' : overdue ? 'var(--alert)' : 'var(--primary)';
+  const dayIso = (returned ? loan.returned_at : loan.due_at) || loan.out_at;
+  const hasDate = dayIso && (returned || loan.due_at);
+  const md = hasDate ? monthDay(dayIso) : null;
+  const statusLabel = returned
+    ? `Returnat pe ${fmtDate(loan.returned_at)}`
+    : overdue
+      ? 'Termen depășit'
+      : loan.due_at
+        ? 'Termen returnare'
+        : 'Împrumutat activ';
+
   return `
-    <div class="card loan-card">
-      <div class="date-box ${loan.returned_at ? 'returned' : overdue ? 'overdue' : ''}">
-        <span class="month">${esc(md.month)}</span>
-        <span class="day">${esc(md.day)}</span>
+    <div class="zbor-card card-clickable loan-card" style="${fullWidth ? 'width:100%' : ''}" data-open-item="${loan.item_id}">
+      <div class="date-box ${returned ? 'returned' : overdue ? 'overdue' : ''}">
+        ${
+          md
+            ? `<span class="date-box-mon">${esc(md.month)}</span><span class="date-box-day">${esc(md.day)}</span>`
+            : svgIcon('infinity', 24)
+        }
       </div>
-      <div class="loan-info" style="cursor:pointer" data-open-item="${loan.item_id}">
-        <div class="loan-title">
-          ${esc(item?.name || 'Obiect')} · ${fmtQty(loan.quantity)} ${esc(item?.unit || 'buc')}
-          ${overdue ? `<span class="pill pill-danger">Întârziat</span>` : ''}
-          ${loan.returned_at ? `<span class="pill pill-green">Returnat</span>` : ''}
-        </div>
-        <div class="loan-sub">
-          <strong>${esc(loan.borrower_name)}</strong>${loan.borrower_contact ? ` (${esc(loan.borrower_contact)})` : ''}
-          ${loan.purpose ? ` · ${esc(loan.purpose)}` : ''}
-          · ${loan.returned_at ? `returnat pe ${fmtDate(loan.returned_at)}` : loan.due_at ? `termen ${fmtDate(loan.due_at)}` : 'fără termen'}
-        </div>
+      <div class="loan-body">
+        <div class="loan-status" style="color:${statusColor}">${esc(statusLabel)}</div>
+        <div class="loan-item-name">${esc(item?.name || 'Obiect')}${Number(loan.quantity) !== 1 ? ` ×${fmtQty(loan.quantity)}` : ''}</div>
+        <div class="loan-borrower">${esc([loan.borrower_name, loan.purpose].filter(Boolean).join(' · '))}</div>
       </div>
-      <div class="header-actions">
-        ${!loan.returned_at ? `<button class="btn btn-soft btn-sm" data-return-loan="${loan.id}">Returnează</button>` : ''}
-        ${showDelete ? `<button class="btn btn-outline btn-sm" data-del-loan="${loan.id}">Șterge</button>` : ''}
+      ${
+        !returned
+          ? `<button class="z-pill-btn z-pill-soft z-pill-btn-sm" data-return-loan="${loan.id}">Returnează</button>`
+          : fullWidth
+            ? `<button class="icon-btn-muted" data-del-loan="${loan.id}" title="Șterge din istoric" aria-label="Șterge">${svgIcon('trash', 17)}</button>`
+            : ''
+      }
+    </div>
+  `;
+}
+
+function renderMovementLine(m, snap, showItem = true) {
+  const item = snap.itemById.get(m.item_id);
+  const pos = Number(m.delta) > 0;
+  const deltaTxt = `${pos ? '+' : '−'}${fmtQty(Math.abs(Number(m.delta)))}`;
+  const detail = [showItem ? REASONS[m.reason] || m.reason : null, m.note, m.user_name, fmtDateTime(m.created_at)]
+    .filter(Boolean)
+    .join(' · ');
+
+  return `
+    <div class="movement-line" ${showItem ? `data-open-item="${m.item_id}"` : ''}>
+      <div class="movement-badge" style="color:${pos ? 'var(--green)' : 'var(--coral)'};background:${pos ? 'var(--green-soft)' : 'var(--coral-soft)'}">
+        ${esc(deltaTxt)}
+      </div>
+      <div class="movement-text">
+        <div class="movement-title">${esc(showItem ? item?.name || 'Obiect' : REASONS[m.reason] || m.reason)}</div>
+        <div class="movement-sub">${esc(detail)}</div>
       </div>
     </div>
   `;
 }
 
-function renderMovementRow(m, snap) {
-  const item = snap.itemById.get(m.item_id);
-  const pos = Number(m.delta) > 0;
-  return `
-    <div class="activity-row" style="cursor:pointer" data-open-item="${m.item_id}">
-      <div class="activity-dot" style="background:${pos ? 'var(--green-soft)' : 'var(--danger-soft)'};color:${pos ? 'var(--green)' : 'var(--danger)'}">
-        ${pos ? '+' : '−'}
-      </div>
-      <div style="flex:1;min-width:0">
-        <div class="loan-title">${esc(item?.name || 'Obiect')} (${pos ? '+' : ''}${fmtQty(m.delta)} ${esc(item?.unit || '')})</div>
-        <div class="loan-sub">${esc(REASONS[m.reason] || m.reason)}${m.note ? ` · ${esc(m.note)}` : ''}${m.user_name ? ` · de ${esc(m.user_name)}` : ''}</div>
-      </div>
-      <div class="loan-sub">${esc(fmtDateTime(m.created_at))}</div>
-    </div>
-  `;
-}
+// ── Activitate (InventoryActivityScreen.kt) ───────────────────────────────────
 
 function renderActivity(snap) {
   const events = [
-    ...state.movements.map((m) => ({ ts: m.created_at, kind: 'move', m })),
-    ...state.loans.map((l) => ({ ts: l.out_at, kind: 'lend', l })),
-    ...state.loans.filter((l) => l.returned_at).map((l) => ({ ts: l.returned_at, kind: 'return', l })),
-  ].sort((a, b) => new Date(b.ts) - new Date(a.ts));
+    ...state.movements.map((m) => {
+      const pos = Number(m.delta) > 0;
+      const item = snap.itemById.get(m.item_id);
+      return {
+        at: m.created_at,
+        itemId: m.item_id,
+        icon: pos ? 'addCircle' : 'removeCircle',
+        color: pos ? 'var(--green)' : 'var(--coral)',
+        bg: pos ? 'var(--green-soft)' : 'var(--coral-soft)',
+        badge: `${pos ? '+' : '−'}${fmtQty(Math.abs(Number(m.delta)))}`,
+        title: item?.name || 'Obiect',
+        detail: [REASONS[m.reason] || m.reason, m.note, m.user_name].filter(Boolean).join(' · '),
+      };
+    }),
+    ...state.loans.flatMap((l) => {
+      const item = snap.itemById.get(l.item_id);
+      const name = item?.name || 'Obiect';
+      const arr = [];
+      if (l.out_at) {
+        arr.push({
+          at: l.out_at,
+          itemId: l.item_id,
+          icon: 'loans',
+          color: 'var(--amber)',
+          bg: 'var(--amber-soft)',
+          badge: null,
+          title: name,
+          detail: `Împrumutat lui ${l.borrower_name}${l.lent_by_name ? ` · ${l.lent_by_name}` : ''}`,
+        });
+      }
+      if (l.returned_at) {
+        arr.push({
+          at: l.returned_at,
+          itemId: l.item_id,
+          icon: 'returnArrow',
+          color: 'var(--primary)',
+          bg: 'var(--primary-soft)',
+          badge: null,
+          title: name,
+          detail: `Returnat de ${l.borrower_name}`,
+        });
+      }
+      return arr;
+    }),
+  ].sort((a, b) => new Date(b.at) - new Date(a.at));
 
   const groups = [];
   let curLabel = null;
   for (const ev of events) {
-    const label = dayGroupLabel(ev.ts);
+    const label = dayGroupLabel(ev.at);
     if (label !== curLabel) {
       curLabel = label;
       groups.push({ label, items: [] });
@@ -985,11 +1256,8 @@ function renderActivity(snap) {
   }
 
   return `
-    <div class="page-header">
-      <div>
-        <h1 class="page-title">Activitate</h1>
-        <p class="page-sub">Cronologia mișcărilor de stoc și a împrumuturilor</p>
-      </div>
+    <div class="screen-header-row">
+      <h1 class="inv-title">Activitate</h1>
     </div>
 
     ${
@@ -997,95 +1265,99 @@ function renderActivity(snap) {
         ? groups
             .map(
               (g) => `
-          <div class="section-header"><h2 class="section-title" style="text-transform:capitalize">${esc(g.label)}</h2></div>
-          <div class="card">
+          <div class="eyebrow" style="margin:16px 0 8px">${esc(g.label)}</div>
+          <div class="zbor-card zbor-card-flush">
             ${g.items
-              .map((ev) => {
-                if (ev.kind === 'move') return renderMovementRow(ev.m, snap);
-                const item = snap.itemById.get(ev.l.item_id);
-                const ret = ev.kind === 'return';
-                return `
-                  <div class="activity-row" style="cursor:pointer" data-open-item="${ev.l.item_id}">
-                    <div class="activity-dot" style="background:${ret ? 'var(--primary-soft)' : 'var(--amber-soft)'};color:${ret ? 'var(--primary)' : 'var(--amber)'}">🤝</div>
-                    <div style="flex:1;min-width:0">
-                      <div class="loan-title">${esc(item?.name || 'Obiect')} — ${ret ? 'returnat de' : 'împrumutat lui'} ${esc(ev.l.borrower_name)}</div>
-                      <div class="loan-sub">${fmtQty(ev.l.quantity)} ${esc(item?.unit || 'buc')}${ev.l.lent_by_name ? ` · prin ${esc(ev.l.lent_by_name)}` : ''}</div>
-                    </div>
-                    <div class="loan-sub">${esc(fmtDateTime(ev.ts))}</div>
-                  </div>`;
-              })
+              .map(
+                (ev) => `
+              <div class="movement-line" data-open-item="${ev.itemId}">
+                <div class="movement-badge" style="color:${ev.color};background:${ev.bg}">
+                  ${ev.badge ? esc(ev.badge) : svgIcon(ev.icon, 18)}
+                </div>
+                <div class="movement-text">
+                  <div class="movement-title">${esc(ev.title)}</div>
+                  <div class="movement-sub">${esc(ev.detail)}</div>
+                </div>
+                <div class="activity-time">${esc(fmtTime(ev.at))}</div>
+              </div>`,
+              )
               .join('')}
           </div>`,
             )
             .join('')
-        : `<div class="card empty-state"><div class="emoji">🕒</div><strong>Încă nu s-a întâmplat nimic</strong></div>`
+        : emptyState('activity', 'Încă nu există activitate', 'Mișcările de stoc și împrumuturile vor apărea aici.')
     }
   `;
 }
 
+// ── Catalog & Setări (InventoryCatalogScreen.kt) ──────────────────────────────
+
 function renderCatalog(snap) {
   return `
-    <div class="page-header">
+    <div class="screen-header-row">
       <div>
-        <h1 class="page-title">Catalog & Setări</h1>
-        <p class="page-sub">Categorii, locații, etichete QR și contul tău Zbor</p>
+        <h1 class="inv-title">Catalog & Setări</h1>
+        <p class="inv-sub">Categorii, locații, etichete QR și contul tău Zbor</p>
       </div>
       <div class="header-actions">
-        <button class="btn btn-outline" id="btn-export-cat">⬇ Export CSV</button>
-        <button class="btn btn-primary" id="btn-print-cat">🖨 Printează toate QR</button>
+        <button class="round-action round-action-ghost" id="btn-export-cat" title="Export CSV" aria-label="Export CSV">${svgIcon('download', 20)}</button>
+        <button class="round-action" id="btn-print-cat" title="Printează toate QR" aria-label="Printează toate QR">${svgIcon('print', 20)}</button>
       </div>
     </div>
 
-    <div class="catalog-grid">
-      <div class="card">
-        <div class="section-header" style="margin-top:0">
-          <h2 class="section-title">Categorii (${state.categories.length})</h2>
-          <button class="btn btn-soft btn-sm" id="btn-add-cat">+ Adaugă</button>
+    <div class="catalog-sections">
+      <div>
+        <div class="section-row" style="margin-top:6px">
+          <h2 class="section-row-title">Categorii (${state.categories.length})</h2>
+          <button class="z-pill-btn z-pill-soft z-pill-btn-sm" id="btn-add-cat">${svgIcon('add', 15)}<span>Nou</span></button>
         </div>
-        ${state.categories
-          .map((c) => {
-            const count = snap.activeItems.filter((i) => i.category_id === c.id).length;
-            return `
-              <div class="catalog-row">
-                <div style="display:flex;align-items:center;gap:10px">
-                  <span class="pill" style="${catColorStyle(c.color)}">${catEmoji(c.icon)} ${esc(c.name)}</span>
-                  <span class="loan-sub">${count} obiecte</span>
-                </div>
-                <div class="header-actions">
-                  <button class="btn btn-outline btn-sm" data-edit-cat="${c.id}">Editează</button>
-                  <button class="btn btn-danger-soft btn-sm" data-del-cat="${c.id}">Șterge</button>
-                </div>
-              </div>`;
-          })
-          .join('') || '<p class="loan-sub">Nicio categorie.</p>'}
+        <div class="stack">
+          ${state.categories
+            .map((c) => {
+              const count = snap.activeItems.filter((i) => i.category_id === c.id).length;
+              const col = catColors(c.color);
+              return `
+                <div class="zbor-card card-clickable catalog-row-card" data-edit-cat="${c.id}">
+                  ${iconTile(c.icon, col.text, col.bg, 38, true)}
+                  <div class="catalog-row-info">
+                    <div class="row-title">${esc(c.name)}</div>
+                    <div class="row-sub">${count} ${count === 1 ? 'obiect' : 'obiecte'}</div>
+                  </div>
+                  <button class="icon-btn-muted" data-del-cat="${c.id}" aria-label="Șterge">${svgIcon('trash', 18)}</button>
+                </div>`;
+            })
+            .join('') || emptyState('box', 'Nicio categorie', 'Adaugă prima categorie pentru inventar.')}
+        </div>
       </div>
 
-      <div class="card">
-        <div class="section-header" style="margin-top:0">
-          <h2 class="section-title">Locații (${state.locations.length})</h2>
-          <button class="btn btn-soft btn-sm" id="btn-add-loc">+ Adaugă</button>
+      <div>
+        <div class="section-row" style="margin-top:6px">
+          <h2 class="section-row-title">Locații (${state.locations.length})</h2>
+          <button class="z-pill-btn z-pill-soft z-pill-btn-sm" id="btn-add-loc">${svgIcon('add', 15)}<span>Nou</span></button>
         </div>
-        ${state.locations
-          .map((l) => {
-            const count = snap.activeItems.filter((i) => i.location_id === l.id).length;
-            return `
-              <div class="catalog-row">
-                <div>
-                  <div class="loan-title">${esc(l.name)}</div>
-                  <div class="loan-sub">${l.description ? `${esc(l.description)} · ` : ''}${count} obiecte</div>
-                </div>
-                <div class="header-actions">
-                  <button class="btn btn-outline btn-sm" data-edit-loc="${l.id}">Editează</button>
-                  <button class="btn btn-danger-soft btn-sm" data-del-loc="${l.id}">Șterge</button>
-                </div>
-              </div>`;
-          })
-          .join('') || '<p class="loan-sub">Nicio locație.</p>'}
+        <div class="stack">
+          ${state.locations
+            .map((l) => {
+              const count = snap.activeItems.filter((i) => i.location_id === l.id).length;
+              return `
+                <div class="zbor-card card-clickable catalog-row-card" data-edit-loc="${l.id}">
+                  ${iconTile('place', 'var(--primary)', 'var(--primary-soft)', 38)}
+                  <div class="catalog-row-info">
+                    <div class="row-title">${esc(l.name)}</div>
+                    <div class="row-sub">${esc([l.description, `${count} ${count === 1 ? 'obiect' : 'obiecte'}`].filter(Boolean).join(' · '))}</div>
+                  </div>
+                  <button class="icon-btn-muted" data-del-loc="${l.id}" aria-label="Șterge">${svgIcon('trash', 18)}</button>
+                </div>`;
+            })
+            .join('') || emptyState('place', 'Nicio locație', 'Adaugă rafturile sau dulapurile din hub.')}
+        </div>
       </div>
     </div>
 
-    <div class="section-header"><h2 class="section-title">Contul meu</h2></div>
-    <div class="card">
+    <div class="section-row" style="margin-top:26px">
+      <h2 class="section-row-title">Contul meu & Aspect</h2>
+    </div>
+    <div class="zbor-card zbor-card-pad">
       <form id="profile-form" class="form-grid-2">
         <div class="field">
           <label>Nume afișat</label>
@@ -1095,27 +1367,47 @@ function renderCatalog(snap) {
           <label>Parolă nouă (opțional)</label>
           <input class="input" type="password" name="password" minlength="6" placeholder="Lasă gol ca să rămână neschimbată" />
         </div>
-        <div style="grid-column:1 / -1;display:flex;gap:10px;justify-content:space-between;flex-wrap:wrap">
-          <button class="btn btn-primary" type="submit">Salvează contul</button>
-          <button class="btn btn-danger-soft" type="button" id="btn-logout-cat">Deconectare (${esc(state.user.email || '')})</button>
+        <div style="grid-column:1 / -1;display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap;align-items:center">
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="z-pill-btn z-pill-filled z-pill-btn-sm" type="submit">Salvează contul</button>
+            <button class="z-pill-btn z-pill-outline z-pill-btn-sm" type="button" id="btn-theme-cat">
+              ${svgIcon(state.theme === 'dark' ? 'sun' : 'moon', 15)}
+              <span>Temă: ${state.theme === 'dark' ? 'Dark' : 'Light'}</span>
+            </button>
+          </div>
+          <button class="z-pill-btn z-pill-soft-coral z-pill-btn-sm" type="button" id="btn-logout-cat">
+            ${svgIcon('logout', 15)}
+            <span>Deconectare (${esc(state.user.email || '')})</span>
+          </button>
         </div>
       </form>
     </div>
   `;
 }
 
-// ── Modals ────────────────────────────────────────────────────────────────────
+// ── Modals & Phone Item Detail Sheet (InventoryItemScreen.kt) ──────────────────
 
 function renderModal() {
   const root = document.getElementById('modal-root');
+  if (state.zoomPhotoUrl) {
+    root.innerHTML = `
+      <div class="photo-zoom-backdrop" id="photo-zoom-backdrop">
+        <img src="${esc(state.zoomPhotoUrl)}" alt="Fotografie obiect" />
+      </div>
+    `;
+    document.getElementById('photo-zoom-backdrop')?.addEventListener('click', () => {
+      state.zoomPhotoUrl = '';
+      renderModal();
+    });
+    return;
+  }
+
   if (!state.modal) {
     root.innerHTML = '';
     return;
   }
   const snap = derived();
   const m = state.modal;
-  let title = '';
-  let body = '';
 
   if (m.type === 'item_detail') {
     const item = snap.itemById.get(m.itemId);
@@ -1128,54 +1420,186 @@ function renderModal() {
     const loc = snap.locById.get(item.location_id);
     const avail = snap.available(item);
     const loaned = snap.onLoan(item.id);
+    const low = snap.isLow(item) || Number(item.quantity) <= 0;
     const itemLoans = state.loans.filter((l) => l.item_id === item.id);
+    const activeLoans = itemLoans.filter((l) => !l.returned_at);
+    const pastLoans = itemLoans.filter((l) => !!l.returned_at);
     const itemMoves = state.movements.filter((mv) => mv.item_id === item.id);
-    title = item.name;
-    body = `
-      ${item.photo_url ? `<img src="${esc(item.photo_url)}" alt="${esc(item.name)}" class="detail-photo" />` : ''}
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
-        <span class="pill pill-blue">${esc(item.code)}</span>
-        ${cat ? `<span class="pill" style="${catColorStyle(cat.color)}">${catEmoji(cat.icon)} ${esc(cat.name)}</span>` : ''}
-        <span class="pill pill-muted">${esc(KINDS[item.kind] || item.kind)}</span>
-        ${item.archived ? `<span class="pill pill-danger">Arhivat</span>` : ''}
+    const col = catColors(cat?.color);
+    const cond = CONDITIONS[item.condition] || CONDITIONS.good;
+
+    root.innerHTML = `
+      <div class="modal-backdrop" id="modal-backdrop">
+        <div class="modal-card">
+          <div class="modal-topbar">
+            <button class="floating-action-pill" id="modal-close" type="button" aria-label="Înapoi" style="padding:8px">
+              ${svgIcon('arrowBack', 20)}
+            </button>
+            <div class="floating-action-pill">
+              <button class="floating-icon-btn" id="d-qr" type="button" title="Etichetă QR" aria-label="Etichetă QR">${svgIcon('qr', 19)}</button>
+              <button class="floating-icon-btn" id="d-edit" type="button" title="Editează" aria-label="Editează">${svgIcon('edit', 18)}</button>
+              <button class="floating-icon-btn" id="d-archive" type="button" title="${item.archived ? 'Restaurează' : 'Arhivează'}" aria-label="Arhivează">
+                ${svgIcon(item.archived ? 'unarchive' : 'archive', 18)}
+              </button>
+            </div>
+          </div>
+
+          <div class="item-hero-box" style="background:${item.photo_url ? 'var(--surface-alt)' : col.bg};color:${col.text}">
+            ${
+              item.photo_url
+                ? `<img id="hero-zoom-img" src="${esc(item.photo_url)}" alt="${esc(item.name)}" />`
+                : catIconSvg(cat?.icon, 72)
+            }
+            ${categoryPill(cat, { extraCls: 'item-hero-pill-tr' })}
+            ${
+              item.archived
+                ? softPill('Arhivat', '#FFFFFF', 'rgba(20,20,22,0.72)', { icon: 'archive', extraCls: 'item-hero-pill-tl' })
+                : ''
+            }
+          </div>
+
+          <h2 class="item-detail-title">${esc(item.name)}</h2>
+          <p class="item-detail-sub">${esc([item.code, KINDS[item.kind] || item.kind, item.created_by_name ? `adăugat de ${item.created_by_name}` : null].filter(Boolean).join(' · '))}</p>
+
+          <div class="zbor-card stock-card">
+            <div class="stock-card-top">
+              <div>
+                <div class="row-sub" style="font-weight:600">Disponibile acum</div>
+                <div class="stock-big-row">
+                  <span class="stock-big-num ${low ? 'low' : ''}">${fmtQty(avail)}</span>
+                  <span style="font-size:15px;color:var(--text-muted)">${esc(item.unit === 'buc' ? 'bucăți' : item.unit)}</span>
+                </div>
+                <div class="row-sub">${fmtQty(item.quantity)} total · ${fmtQty(loaned)} împrumutate</div>
+              </div>
+              ${low ? softPill('Stoc mic', 'var(--alert)', 'var(--alert-soft)', { icon: 'warning' }) : ''}
+            </div>
+
+            ${
+              avail > 0 && !item.archived
+                ? `<button class="z-pill-btn z-pill-filled z-pill-btn-block" id="d-lend">${svgIcon('loans', 18)}<span>Împrumută</span></button>`
+                : ''
+            }
+
+            <div class="stock-3-grid">
+              <button class="z-pill-btn z-pill-soft-green z-pill-btn-sm" id="d-in">${svgIcon('add', 16)}<span>Intrare</span></button>
+              <button class="z-pill-btn z-pill-soft-coral z-pill-btn-sm" id="d-out" ${Number(item.quantity) <= 0 ? 'disabled' : ''}>${svgIcon('remove', 16)}<span>Ieșire</span></button>
+              <button class="z-pill-btn z-pill-soft z-pill-btn-sm" id="d-count">${svgIcon('checklist', 16)}<span>Numărare</span></button>
+            </div>
+          </div>
+
+          <div class="zbor-card detail-list-card">
+            <div class="detail-row">
+              <span style="color:var(--text-muted)">${svgIcon('place', 19)}</span>
+              <span class="detail-row-label">Locație</span>
+              <span class="detail-row-val">${esc(loc?.name || 'Nesetată')}</span>
+            </div>
+            <div class="detail-row">
+              <span style="color:var(--text-muted)">${svgIcon('health', 19)}</span>
+              <span class="detail-row-label">Stare</span>
+              <span class="detail-row-val" style="color:${cond.color}">${esc(cond.label)}</span>
+            </div>
+            ${
+              item.min_quantity != null
+                ? `<div class="detail-row">
+                    <span style="color:var(--text-muted)">${svgIcon('bell', 19)}</span>
+                    <span class="detail-row-label">Stoc minim</span>
+                    <span class="detail-row-val">${esc(fmtQtyUnit(item.min_quantity, item.unit))}</span>
+                  </div>`
+                : ''
+            }
+            ${
+              item.value_ron != null
+                ? `<div class="detail-row">
+                    <span style="color:var(--text-muted)">${svgIcon('payments', 19)}</span>
+                    <span class="detail-row-label">Valoare</span>
+                    <span class="detail-row-val">${esc(fmtMoney(item.value_ron))}${Number(item.quantity) > 1 ? ` · total ${esc(fmtMoney(Number(item.value_ron) * Number(item.quantity)))}` : ''}</span>
+                  </div>`
+                : ''
+            }
+            ${
+              item.serial
+                ? `<div class="detail-row">
+                    <span style="color:var(--text-muted)">${svgIcon('tag', 19)}</span>
+                    <span class="detail-row-label">Serie</span>
+                    <span class="detail-row-val">${esc(item.serial)}</span>
+                  </div>`
+                : ''
+            }
+            <div class="detail-row">
+              <span style="color:var(--text-muted)">${svgIcon('update', 19)}</span>
+              <span class="detail-row-label">Actualizat</span>
+              <span class="detail-row-val">${esc(fmtDateTime(item.updated_at))}</span>
+            </div>
+          </div>
+
+          ${
+            item.description || item.notes
+              ? `<div class="zbor-card zbor-card-pad" style="margin-bottom:14px;display:flex;flex-direction:column;gap:10px">
+                  ${item.description ? `<div style="font-size:14px;line-height:1.45">${esc(item.description)}</div>` : ''}
+                  ${
+                    item.notes
+                      ? `<div style="display:flex;gap:8px;align-items:flex-start;color:var(--text-secondary);font-size:13px">
+                          <span style="color:var(--amber);margin-top:1px">${svgIcon('note', 17)}</span>
+                          <span>${esc(item.notes)}</span>
+                        </div>`
+                      : ''
+                  }
+                </div>`
+              : ''
+          }
+
+          <div class="section-row">
+            <h3 class="section-row-title">Împrumuturi${activeLoans.length ? ` · ${activeLoans.length}` : ''}</h3>
+          </div>
+          ${
+            activeLoans.length
+              ? `<div class="stack">${activeLoans.map((l) => renderLoanCard(l, snap, false)).join('')}</div>`
+              : `<div class="row-sub">Nu există împrumuturi active pentru acest obiect.</div>`
+          }
+          ${
+            pastLoans.length
+              ? `<button class="text-link" id="toggle-past-loans" type="button" style="margin-top:10px;font-size:13px">
+                  ${state.showPastLoans ? '▾' : '▸'} Istoric împrumuturi (${pastLoans.length})
+                </button>
+                ${
+                  state.showPastLoans
+                    ? `<div class="stack" style="margin-top:8px">${pastLoans.map((l) => renderLoanCard(l, snap, false)).join('')}</div>`
+                    : ''
+                }`
+              : ''
+          }
+
+          <div class="section-row">
+            <h3 class="section-row-title">Istoric stoc</h3>
+          </div>
+          ${
+            itemMoves.length
+              ? `<div class="zbor-card zbor-card-flush">${itemMoves.slice(0, 30).map((mv) => renderMovementLine(mv, snap, false)).join('')}</div>`
+              : `<div class="row-sub">Încă nu există modificări de stoc.</div>`
+          }
+
+          <div class="zbor-card qr-card">
+            <div class="qr-thumb-box">${makeQrSvg(item.code)}</div>
+            <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:8px">
+              <div class="serif" style="font-size:22px;font-weight:700">${esc(item.code)}</div>
+              <div class="row-sub" style="white-space:normal">Lipește eticheta pe obiect sau raft pentru scanare rapidă.</div>
+              <div class="header-actions">
+                <button class="z-pill-btn z-pill-soft z-pill-btn-sm" id="btn-qr-png" type="button">${svgIcon('download', 15)}<span>PNG</span></button>
+                <button class="z-pill-btn z-pill-filled z-pill-btn-sm" id="btn-qr-print" type="button">${svgIcon('print', 15)}<span>Printează</span></button>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
-      ${item.description ? `<p style="margin:0 0 12px;color:var(--text-secondary)">${esc(item.description)}</p>` : ''}
-
-      <div class="detail-meta-grid">
-        <div class="meta-box"><span>Disponibile acum</span><strong>${fmtQty(avail)} / ${fmtQty(item.quantity)} ${esc(item.unit)}</strong></div>
-        <div class="meta-box"><span>Împrumutate</span><strong>${fmtQty(loaned)} ${esc(item.unit)}</strong></div>
-        <div class="meta-box"><span>Locație</span><strong>${esc(loc?.name || 'Nesetată')}</strong></div>
-        <div class="meta-box"><span>Stare</span><strong>${esc(CONDITIONS[item.condition]?.label || item.condition)}</strong></div>
-        <div class="meta-box"><span>Valoare / buc</span><strong>${item.value_ron != null ? esc(fmtMoney(item.value_ron)) : 'Nesetată'}</strong></div>
-        <div class="meta-box"><span>Serie</span><strong>${esc(item.serial || '—')}</strong></div>
-      </div>
-      ${item.notes ? `<div class="meta-box" style="margin-bottom:14px"><span>Note</span><strong>${esc(item.notes)}</strong></div>` : ''}
-
-      <div class="header-actions" style="margin-bottom:16px">
-        ${avail > 0 && !item.archived ? `<button class="btn btn-primary btn-sm" id="d-lend">🤝 Împrumută</button>` : ''}
-        <button class="btn btn-soft btn-sm" id="d-in">+ Intrare</button>
-        <button class="btn btn-outline btn-sm" id="d-out">− Ieșire</button>
-        <button class="btn btn-outline btn-sm" id="d-count">✓ Numărare</button>
-        <button class="btn btn-outline btn-sm" id="d-qr">QR</button>
-        <button class="btn btn-outline btn-sm" id="d-edit">Editează</button>
-        <button class="btn btn-danger-soft btn-sm" id="d-archive">${item.archived ? 'Restaurează' : 'Arhivează'}</button>
-      </div>
-
-      <div class="section-header" style="margin-top:8px"><h3 class="section-title">Împrumuturi (${itemLoans.length})</h3></div>
-      ${
-        itemLoans.length
-          ? `<div class="stack" style="margin-bottom:14px">${itemLoans.map((l) => renderLoanCard(l, snap)).join('')}</div>`
-          : `<p class="loan-sub">Nu e împrumutat acum.</p>`
-      }
-
-      <div class="section-header"><h3 class="section-title">Istoric stoc (${itemMoves.length})</h3></div>
-      ${
-        itemMoves.length
-          ? itemMoves.slice(0, 20).map((mv) => renderMovementRow(mv, snap)).join('')
-          : `<p class="loan-sub">Încă nu există modificări de stoc.</p>`
-      }
     `;
-  } else if (m.type === 'item_form') {
+    bindModalEvents();
+    return;
+  }
+
+  let title = '';
+  let body = '';
+
+  if (m.type === 'item_form') {
     const item = m.itemId ? snap.itemById.get(m.itemId) : null;
     title = item ? `Editează: ${item.name}` : 'Obiect nou';
     body = `
@@ -1246,7 +1670,7 @@ function renderModal() {
           <label>Poză ${item?.photo_url ? '(lasă gol pentru a o păstra pe cea actuală)' : ''}</label>
           <input class="input" type="file" name="photo" accept="image/*" />
         </div>
-        <button class="btn btn-primary btn-block" type="submit" ${state.modalBusy ? 'disabled' : ''}>${state.modalBusy ? 'Se salvează…' : 'Salvează'}</button>
+        <button class="z-pill-btn z-pill-filled z-pill-btn-block" type="submit" ${state.modalBusy ? 'disabled' : ''}>${state.modalBusy ? 'Se salvează…' : 'Salvează'}</button>
       </form>
     `;
   } else if (m.type === 'move') {
@@ -1256,7 +1680,7 @@ function renderModal() {
     title = isCount ? `Numărare: ${item.name}` : isIn ? `Intrare stoc: ${item.name}` : `Ieșire stoc: ${item.name}`;
     body = `
       <form id="move-form">
-        <p class="loan-sub">În stoc acum: <strong>${fmtQty(item.quantity)} ${esc(item.unit)}</strong></p>
+        <p class="row-sub" style="margin-bottom:14px">În stoc acum: <strong>${fmtQtyUnit(item.quantity, item.unit)}</strong></p>
         <div class="field">
           <label>${isCount ? 'Cantitate numărată' : 'Cantitate'}</label>
           <input class="input" type="number" step="any" min="${isCount ? '0' : '0.01'}" name="qty" value="${isCount ? fmtQty(item.quantity) : '1'}" required />
@@ -1278,7 +1702,7 @@ function renderModal() {
           <label>Notă (opțional)</label>
           <input class="input" name="note" />
         </div>
-        <button class="btn btn-primary btn-block" type="submit" ${state.modalBusy ? 'disabled' : ''}>${state.modalBusy ? 'Se salvează…' : 'Confirmă'}</button>
+        <button class="z-pill-btn z-pill-filled z-pill-btn-block" type="submit" ${state.modalBusy ? 'disabled' : ''}>${state.modalBusy ? 'Se salvează…' : 'Confirmă'}</button>
       </form>
     `;
   } else if (m.type === 'lend') {
@@ -1316,16 +1740,16 @@ function renderModal() {
           <label>Scop (eveniment, proiect…)</label>
           <input class="input" name="purpose" />
         </div>
-        <button class="btn btn-primary btn-block" type="submit" ${state.modalBusy ? 'disabled' : ''}>${state.modalBusy ? 'Se salvează…' : 'Confirmă împrumutul'}</button>
+        <button class="z-pill-btn z-pill-filled z-pill-btn-block" type="submit" ${state.modalBusy ? 'disabled' : ''}>${state.modalBusy ? 'Se salvează…' : 'Confirmă împrumutul'}</button>
       </form>`
-      : `<p class="loan-sub">Nu există obiecte disponibile pentru împrumut.</p>`;
+      : `<p class="row-sub">Nu există obiecte disponibile pentru împrumut.</p>`;
   } else if (m.type === 'return') {
     const loan = state.loans.find((l) => l.id === m.loanId);
     const item = snap.itemById.get(loan?.item_id);
     title = `Returnare: ${item?.name || 'Obiect'}`;
     body = `
       <form id="return-form">
-        <p class="loan-sub">Împrumutat lui <strong>${esc(loan?.borrower_name || '')}</strong> (${fmtQty(loan?.quantity || 1)} ${esc(item?.unit || 'buc')})</p>
+        <p class="row-sub" style="margin-bottom:14px">Împrumutat lui <strong>${esc(loan?.borrower_name || '')}</strong> (${fmtQtyUnit(loan?.quantity || 1, item?.unit || 'buc')})</p>
         <div class="field">
           <label>În ce stare s-a întors?</label>
           <select class="input" name="return_condition">
@@ -1333,34 +1757,34 @@ function renderModal() {
             ${Object.entries(CONDITIONS).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('')}
           </select>
         </div>
-        <button class="btn btn-primary btn-block" type="submit" ${state.modalBusy ? 'disabled' : ''}>${state.modalBusy ? 'Se salvează…' : 'Marchează ca returnat'}</button>
+        <button class="z-pill-btn z-pill-filled z-pill-btn-block" type="submit" ${state.modalBusy ? 'disabled' : ''}>${state.modalBusy ? 'Se salvează…' : 'Marchează ca returnat'}</button>
       </form>
     `;
   } else if (m.type === 'snooze') {
     const item = snap.itemById.get(m.itemId);
     title = `Amână reamintirea: ${item?.name || ''}`;
     body = `
-      <p class="loan-sub">Nu mai apare la Epuizate până la termenul ales (comun pentru tot hub-ul).</p>
+      <p class="row-sub" style="margin-bottom:14px;white-space:normal">Nu mai apare la Epuizate până la termenul ales (comun pentru tot hub-ul).</p>
       <div class="stack">
-        <button class="btn btn-outline" data-snooze-days="1">1 zi</button>
-        <button class="btn btn-outline" data-snooze-days="3">3 zile</button>
-        <button class="btn btn-outline" data-snooze-days="7">1 săptămână</button>
-        <button class="btn btn-outline" data-snooze-days="30">1 lună</button>
+        <button class="z-pill-btn z-pill-outline z-pill-btn-block" data-snooze-days="1">1 zi</button>
+        <button class="z-pill-btn z-pill-outline z-pill-btn-block" data-snooze-days="3">3 zile</button>
+        <button class="z-pill-btn z-pill-outline z-pill-btn-block" data-snooze-days="7">1 săptămână</button>
+        <button class="z-pill-btn z-pill-outline z-pill-btn-block" data-snooze-days="30">1 lună</button>
       </div>
     `;
   } else if (m.type === 'qr') {
     const item = snap.itemById.get(m.itemId);
     title = `Etichetă QR — ${item.code}`;
     body = `
-      <div class="qr-preview-box">
-        ${makeQrSvg(item.code)}
-        <strong>${esc(item.code)}</strong>
+      <div class="zbor-card zbor-card-pad" style="display:flex;flex-direction:column;align-items:center;gap:10px;background:#FFFFFF;color:#141416;margin-bottom:14px">
+        <div style="width:184px;height:184px">${makeQrSvg(item.code)}</div>
+        <strong class="serif" style="font-size:20px">${esc(item.code)}</strong>
         <div>${esc(item.name)}</div>
         <small style="color:#6E7377">Zbor Hub Politehnica</small>
       </div>
-      <div class="header-actions">
-        <button class="btn btn-outline" id="btn-qr-png" style="flex:1">⬇ Descarcă PNG</button>
-        <button class="btn btn-primary" id="btn-qr-print" style="flex:1">🖨 Printează</button>
+      <div class="quick-actions-row" style="margin-bottom:0">
+        <button class="z-pill-btn z-pill-outline" id="btn-qr-png" type="button">${svgIcon('download', 17)}<span>Descarcă PNG</span></button>
+        <button class="z-pill-btn z-pill-filled" id="btn-qr-print" type="button">${svgIcon('print', 17)}<span>Printează</span></button>
       </div>
     `;
   } else if (m.type === 'cat_form') {
@@ -1382,11 +1806,11 @@ function renderModal() {
           <div class="field">
             <label>Iconiță</label>
             <select class="input" name="icon">
-              ${Object.entries(CAT_ICONS).map(([k, v]) => `<option value="${k}" ${(cat?.icon || 'box') === k ? 'selected' : ''}>${v.emoji} ${v.label}</option>`).join('')}
+              ${Object.entries(CAT_ICONS).map(([k, v]) => `<option value="${k}" ${(cat?.icon || 'box') === k ? 'selected' : ''}>${v.label}</option>`).join('')}
             </select>
           </div>
         </div>
-        <button class="btn btn-primary btn-block" type="submit" ${state.modalBusy ? 'disabled' : ''}>Salvează</button>
+        <button class="z-pill-btn z-pill-filled z-pill-btn-block" type="submit" ${state.modalBusy ? 'disabled' : ''}>Salvează</button>
       </form>
     `;
   } else if (m.type === 'loc_form') {
@@ -1402,7 +1826,7 @@ function renderModal() {
           <label>Detalii (raft, dulap…)</label>
           <input class="input" name="description" value="${esc(loc?.description || '')}" />
         </div>
-        <button class="btn btn-primary btn-block" type="submit" ${state.modalBusy ? 'disabled' : ''}>Salvează</button>
+        <button class="z-pill-btn z-pill-filled z-pill-btn-block" type="submit" ${state.modalBusy ? 'disabled' : ''}>Salvează</button>
       </form>
     `;
   }
@@ -1410,9 +1834,11 @@ function renderModal() {
   root.innerHTML = `
     <div class="modal-backdrop" id="modal-backdrop">
       <div class="modal-card">
-        <div class="modal-header">
+        <div class="modal-topbar">
           <h2>${esc(title)}</h2>
-          <button class="icon-btn" id="modal-close" type="button">✕</button>
+          <button class="floating-action-pill" id="modal-close" type="button" aria-label="Închide" style="padding:8px">
+            ${svgIcon('close', 19)}
+          </button>
         </div>
         ${state.modalError ? `<div class="form-error">${esc(state.modalError)}</div>` : ''}
         ${body}
@@ -1433,6 +1859,18 @@ function bindAuthEvents() {
       state.authMessage = '';
       render();
     };
+  });
+
+  document.getElementById('btn-toggle-pw')?.addEventListener('click', () => {
+    const input = document.getElementById('auth-password-input');
+    const curVal = input ? input.value : '';
+    state.showPassword = !state.showPassword;
+    render();
+    const next = document.getElementById('auth-password-input');
+    if (next) {
+      next.value = curVal;
+      next.focus();
+    }
   });
 
   document.getElementById('auth-form')?.addEventListener('submit', async (e) => {
@@ -1494,6 +1932,7 @@ function bindShellEvents() {
   document.querySelectorAll('[data-route]').forEach((btn) => {
     btn.onclick = () => {
       state.route = btn.dataset.route;
+      window.scrollTo({ top: 0, behavior: 'instant' });
       render();
     };
   });
@@ -1506,7 +1945,12 @@ function bindShellEvents() {
   };
   document.getElementById('btn-theme')?.addEventListener('click', toggleTheme);
   document.getElementById('btn-theme-mobile')?.addEventListener('click', toggleTheme);
-  document.getElementById('btn-add-mobile')?.addEventListener('click', () => openModal({ type: 'item_form' }));
+  document.getElementById('btn-theme-cat')?.addEventListener('click', toggleTheme);
+
+  document.getElementById('fab-main')?.addEventListener('click', () => {
+    if (state.route === 'loans') openModal({ type: 'lend' });
+    else openModal({ type: 'item_form' });
+  });
 
   const doLogout = async () => {
     await supabase.auth.signOut();
@@ -1523,6 +1967,7 @@ function bindRouteEvents(snap) {
   document.querySelectorAll('[data-go-route]').forEach((el) => {
     el.onclick = () => {
       state.route = el.dataset.goRoute;
+      window.scrollTo({ top: 0, behavior: 'instant' });
       render();
     };
   });
@@ -1530,6 +1975,7 @@ function bindRouteEvents(snap) {
     el.onclick = () => {
       state.invFilter = el.dataset.goInv;
       state.route = 'inventory';
+      window.scrollTo({ top: 0, behavior: 'instant' });
       render();
     };
   });
@@ -1537,13 +1983,20 @@ function bindRouteEvents(snap) {
     el.onclick = () => openModal({ type: 'item_detail', itemId: el.dataset.openItem });
   });
   document.querySelectorAll('[data-refill]').forEach((el) => {
-    el.onclick = () => openModal({ type: 'move', itemId: el.dataset.refill, mode: 'in' });
+    el.onclick = (e) => {
+      e.stopPropagation();
+      openModal({ type: 'move', itemId: el.dataset.refill, mode: 'in' });
+    };
   });
   document.querySelectorAll('[data-snooze]').forEach((el) => {
-    el.onclick = () => openModal({ type: 'snooze', itemId: el.dataset.snooze });
+    el.onclick = (e) => {
+      e.stopPropagation();
+      openModal({ type: 'snooze', itemId: el.dataset.snooze });
+    };
   });
   document.querySelectorAll('[data-archive]').forEach((el) => {
-    el.onclick = async () => {
+    el.onclick = async (e) => {
+      e.stopPropagation();
       if (!confirm('Arhivezi acest obiect? Istoricul rămâne salvat.')) return;
       const { error } = await supabase.from('zbor_inv_items').update({ archived: true }).eq('id', el.dataset.archive);
       if (error) return toast(error.message, true);
@@ -1552,10 +2005,14 @@ function bindRouteEvents(snap) {
     };
   });
   document.querySelectorAll('[data-return-loan]').forEach((el) => {
-    el.onclick = () => openModal({ type: 'return', loanId: el.dataset.returnLoan });
+    el.onclick = (e) => {
+      e.stopPropagation();
+      openModal({ type: 'return', loanId: el.dataset.returnLoan });
+    };
   });
   document.querySelectorAll('[data-del-loan]').forEach((el) => {
-    el.onclick = async () => {
+    el.onclick = async (e) => {
+      e.stopPropagation();
       if (!confirm('Ștergi acest împrumut din istoric?')) return;
       const { error } = await supabase.from('zbor_inv_loans').delete().eq('id', el.dataset.delLoan);
       if (error) return toast(error.message, true);
@@ -1564,7 +2021,7 @@ function bindRouteEvents(snap) {
     };
   });
 
-  ['btn-add-home', 'btn-add-inv'].forEach((id) =>
+  ['btn-add-home', 'btn-add-inv', 'btn-add-empty', 'btn-add-empty-list'].forEach((id) =>
     document.getElementById(id)?.addEventListener('click', () => openModal({ type: 'item_form' })),
   );
   ['btn-lend-home', 'btn-lend-loans'].forEach((id) =>
@@ -1577,7 +2034,7 @@ function bindRouteEvents(snap) {
     document.getElementById(id)?.addEventListener('click', () => printQrLabels(snap.activeItems)),
   );
 
-  // Inventory search & filters
+  // Inventory search & FilterPills
   const invSearch = document.getElementById('inv-search');
   if (invSearch) {
     invSearch.oninput = (e) => {
@@ -1591,16 +2048,8 @@ function bindRouteEvents(snap) {
       }
     };
   }
-  document.getElementById('inv-cat')?.addEventListener('change', (e) => {
-    state.invCategory = e.target.value;
-    render();
-  });
-  document.getElementById('inv-loc')?.addEventListener('change', (e) => {
-    state.invLocation = e.target.value;
-    render();
-  });
-  document.getElementById('inv-sort')?.addEventListener('change', (e) => {
-    state.invSort = e.target.value;
+  document.getElementById('btn-clear-inv-search')?.addEventListener('click', () => {
+    state.invSearch = '';
     render();
   });
   document.querySelectorAll('[data-inv-filter]').forEach((el) => {
@@ -1608,6 +2057,25 @@ function bindRouteEvents(snap) {
       state.invFilter = el.dataset.invFilter;
       render();
     };
+  });
+  document.querySelectorAll('[data-inv-cat]').forEach((el) => {
+    el.onclick = () => {
+      const val = el.dataset.invCat;
+      state.invCategory = state.invCategory === val ? '' : val;
+      render();
+    };
+  });
+  document.querySelectorAll('[data-inv-loc]').forEach((el) => {
+    el.onclick = () => {
+      const val = el.dataset.invLoc;
+      state.invLocation = state.invLocation === val ? '' : val;
+      render();
+    };
+  });
+  document.getElementById('btn-cycle-sort')?.addEventListener('click', () => {
+    const idx = SORTS.findIndex((s) => s.id === state.invSort);
+    state.invSort = SORTS[(idx + 1) % SORTS.length].id;
+    render();
   });
 
   // Loans search & tabs
@@ -1624,6 +2092,10 @@ function bindRouteEvents(snap) {
       }
     };
   }
+  document.getElementById('btn-clear-loans-search')?.addEventListener('click', () => {
+    state.loansSearch = '';
+    render();
+  });
   document.querySelectorAll('[data-loans-tab]').forEach((el) => {
     el.onclick = () => {
       state.loansTab = el.dataset.loansTab;
@@ -1637,7 +2109,8 @@ function bindRouteEvents(snap) {
     el.onclick = () => openModal({ type: 'cat_form', catId: el.dataset.editCat });
   });
   document.querySelectorAll('[data-del-cat]').forEach((el) => {
-    el.onclick = async () => {
+    el.onclick = async (e) => {
+      e.stopPropagation();
       if (!confirm('Ștergi această categorie? Obiectele rămân în inventar.')) return;
       const { error } = await supabase.from('zbor_inv_categories').delete().eq('id', el.dataset.delCat);
       if (error) return toast(error.message, true);
@@ -1651,7 +2124,8 @@ function bindRouteEvents(snap) {
     el.onclick = () => openModal({ type: 'loc_form', locId: el.dataset.editLoc });
   });
   document.querySelectorAll('[data-del-loc]').forEach((el) => {
-    el.onclick = async () => {
+    el.onclick = async (e) => {
+      e.stopPropagation();
       if (!confirm('Ștergi această locație? Obiectele rămân în inventar.')) return;
       const { error } = await supabase.from('zbor_inv_locations').delete().eq('id', el.dataset.delLoc);
       if (error) return toast(error.message, true);
@@ -1679,6 +2153,7 @@ function openModal(modal) {
   state.modal = modal;
   state.modalBusy = false;
   state.modalError = '';
+  state.showPastLoans = false;
   renderModal();
 }
 
@@ -1700,6 +2175,16 @@ function bindModalEvents() {
 
   if (m?.type === 'item_detail') {
     const item = snap.itemById.get(m.itemId);
+    document.getElementById('hero-zoom-img')?.addEventListener('click', () => {
+      if (item.photo_url) {
+        state.zoomPhotoUrl = item.photo_url;
+        renderModal();
+      }
+    });
+    document.getElementById('toggle-past-loans')?.addEventListener('click', () => {
+      state.showPastLoans = !state.showPastLoans;
+      renderModal();
+    });
     document.getElementById('d-lend')?.addEventListener('click', () => openModal({ type: 'lend', itemId: item.id }));
     document.getElementById('d-in')?.addEventListener('click', () => openModal({ type: 'move', itemId: item.id, mode: 'in' }));
     document.getElementById('d-out')?.addEventListener('click', () => openModal({ type: 'move', itemId: item.id, mode: 'out' }));
@@ -1712,6 +2197,14 @@ function bindModalEvents() {
       toast(item.archived ? 'Obiect restaurat.' : 'Obiect arhivat.');
       closeModal();
       await loadAll();
+    });
+    document.getElementById('btn-qr-png')?.addEventListener('click', () => downloadQrPng(item));
+    document.getElementById('btn-qr-print')?.addEventListener('click', () => printQrLabels([item]));
+    document.querySelectorAll('#modal-root [data-return-loan]').forEach((el) => {
+      el.onclick = (e) => {
+        e.stopPropagation();
+        openModal({ type: 'return', loanId: el.dataset.returnLoan });
+      };
     });
   }
 
